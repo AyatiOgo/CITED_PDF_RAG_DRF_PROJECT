@@ -1,69 +1,48 @@
-
 import json
-import os
+import logging
 import re
 
-from dotenv import load_dotenv
-from openai import OpenAI
+from agent_app.services.llm import chat
 
-load_dotenv()
+logger = logging.getLogger(__name__)
 
-client = OpenAI(
-    base_url="https://openrouter.ai/api/v1",
-    api_key=os.getenv("OPENROUTER_API_KEY"),
-)
-
-MODEL = os.getenv(
-    "OPENROUTER_MODEL",
-    "openai/gpt-4o-mini",
+SYSTEM_PROMPT = (
+    "You improve search queries for searching inside a document. "
+    "Generate alternative queries that preserve the user's original "
+    "intent while using different relevant terms and phrasing. "
+    "Do not answer the question. Do not introduce new assumptions. "
+    "Return only a valid JSON array of strings."
 )
 
 
 def expand_query(question, num_queries=3):
-    """
-    Generate alternative search queries while preserving
-    the student's original intent.
-    """
-
+    """Return the original question followed by up to `num_queries`
+    rephrasings. Falls back to just the question if the LLM fails."""
     if not question or not question.strip():
         raise ValueError("Question cannot be empty.")
 
-    response = client.chat.completions.create(
-        model=MODEL,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "You improve search queries for a university "
-                    "admissions and student handbook. Generate "
-                    "alternative queries that preserve the user's "
-                    "original intent while using different relevant "
-                    "terms and phrasing. Do not answer the question. "
-                    "Do not introduce new assumptions. Return only "
-                    "a valid JSON array of strings."
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"Original question: {question}\n"
-                    f"Generate {num_queries} alternative search queries."
-                ),
-            },
-        ],
-        temperature=0.2,
-    )
-
-    content = response.choices[0].message.content
+    try:
+        content = chat(
+            [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Original question: {question}\n"
+                        f"Generate {num_queries} alternative search queries."
+                    ),
+                },
+            ]
+        )
+    except Exception:
+        logger.warning("Query expansion failed; using the original question.",
+                       exc_info=True)
+        return [question]
 
     # Remove Markdown code fences if the model includes them
     content = re.sub(
-    r"^```(?:json)?\s*|\s*```$",
-    "",
-    content.strip(),
-    flags=re.IGNORECASE,
-)
-
+        r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.IGNORECASE
+    )
 
     try:
         queries = json.loads(content)
@@ -73,7 +52,6 @@ def expand_query(question, num_queries=3):
     if not isinstance(queries, list):
         return [question]
 
-    # Keep only valid, unique query strings.
     expanded = [question]
     seen = {question.strip().casefold()}
 

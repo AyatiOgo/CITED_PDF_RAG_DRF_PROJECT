@@ -1,54 +1,59 @@
+from functools import lru_cache
 
 import chromadb
-
-from django.conf import settings
 from chromadb.utils.embedding_functions import (
     SentenceTransformerEmbeddingFunction,
 )
+from django.conf import settings
+
+COLLECTION_NAME = "documents"
 
 
-CHROMA_PATH = settings.BASE_DIR / "chroma_db"
-
-embedding_function = SentenceTransformerEmbeddingFunction(
-    model_name="all-MiniLM-L6-v2"
-)
-
-client = chromadb.PersistentClient(
-    path=str(CHROMA_PATH)
-)
-
-
-def get_handbook_collection():
+@lru_cache(maxsize=1)
+def get_collection():
+    """Open the Chroma collection on first use (loading the embedding
+    model is slow, so it is not done at import time)."""
+    client = chromadb.PersistentClient(path=str(settings.CHROMA_PATH))
     return client.get_or_create_collection(
-        name="admissions_handbook",
-        embedding_function=embedding_function,
+        name=COLLECTION_NAME,
+        embedding_function=SentenceTransformerEmbeddingFunction(
+            model_name="all-MiniLM-L6-v2"
+        ),
         metadata={"hnsw:space": "cosine"},
     )
 
 
-def store_chunks(handbook_id, chunks):
-    collection = get_handbook_collection()
+def chunk_id(document_id, index):
+    return f"document_{document_id}_chunk_{index}"
 
-    ids = []
-    documents = []
-    metadatas = []
 
-    for index, chunk in enumerate(chunks):
-        ids.append(f"handbook_{handbook_id}_chunk_{index}")
-        documents.append(chunk.page_content)
+def store_chunks(document_id, chunks):
+    """Replace all stored chunks of a document with `chunks`."""
+    collection = get_collection()
+    delete_document_chunks(document_id)
 
-        metadatas.append({
-            "handbook_id": handbook_id,
-            "chunk_index": index,
-            "page": chunk.metadata["page"],
-            "source": str(chunk.metadata["source"]),
-        })
+    if not chunks:
+        return 0
 
-    if ids:
-        collection.upsert(
-            ids=ids,
-            documents=documents,
-            metadatas=metadatas,
-        )
+    collection.upsert(
+        ids=[chunk_id(document_id, i) for i in range(len(chunks))],
+        documents=[chunk.page_content for chunk in chunks],
+        metadatas=[
+            {
+                "document_id": document_id,
+                "chunk_index": i,
+                "page": chunk.metadata["page"],
+            }
+            for i, chunk in enumerate(chunks)
+        ],
+    )
+    return len(chunks)
 
-    return len(ids)
+
+def delete_document_chunks(document_id):
+    get_collection().delete(where={"document_id": document_id})
+
+
+def count_document_chunks(document_id):
+    found = get_collection().get(where={"document_id": document_id}, include=[])
+    return len(found["ids"])

@@ -1,40 +1,54 @@
 from django.db import models
 
-# Create your models here.
 
-from django.db import models
+class DocumentModel(models.Model):
+    """An uploaded PDF that users can ask questions about."""
 
+    STATUS_PENDING = "pending"
+    STATUS_PROCESSING = "processing"
+    STATUS_COMPLETED = "completed"
+    STATUS_FAILED = "failed"
 
-class HandbookModel(models.Model):
     STATUS_CHOICES = [
-        ("pending", "Pending"),
-        ("processing", "Processing"),
-        ("completed", "Completed"),
-        ("failed", "Failed"),
+        (STATUS_PENDING, "Pending"),
+        (STATUS_PROCESSING, "Processing"),
+        (STATUS_COMPLETED, "Completed"),
+        (STATUS_FAILED, "Failed"),
     ]
+
     title = models.CharField(max_length=255)
-    file = models.FileField( upload_to="handbooks/")
+    file = models.FileField(upload_to="documents/")
+    original_filename = models.CharField(max_length=255, blank=True)
+    file_size = models.PositiveBigIntegerField(default=0)
     total_pages = models.PositiveIntegerField(default=0)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending")
-    error_message = models.TextField(blank=True )
-    created_at = models.DateTimeField( auto_now_add=True )
-    updated_at = models.DateTimeField( auto_now=True )
+    total_chunks = models.PositiveIntegerField(default=0)
+    status = models.CharField(
+        max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING
+    )
+    error_message = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
     def __str__(self):
         return self.title
 
 
 class DocumentChunkModel(models.Model):
-    handbook = models.ForeignKey( HandbookModel, on_delete=models.CASCADE, related_name="chunks")
+    """A piece of a document's text, as stored in the vector store."""
+
+    document = models.ForeignKey(
+        DocumentModel, on_delete=models.CASCADE, related_name="chunks"
+    )
     content = models.TextField()
-    page_start = models.PositiveIntegerField()
-    page_end = models.PositiveIntegerField()
-    section = models.CharField(max_length=255, blank=True )
+    page = models.PositiveIntegerField()
     chunk_index = models.PositiveIntegerField()
-    embedding = models.JSONField(default=list, blank=True)
-    created_at = models.DateTimeField( auto_now_add=True )
-    
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["document", "chunk_index"]
+
     def __str__(self):
-        return (
-            f"{self.handbook.title} - "
-            f"Pages {self.page_start}-{self.page_end}"
-        )
+        return f"{self.document.title} - page {self.page} (chunk {self.chunk_index})"
