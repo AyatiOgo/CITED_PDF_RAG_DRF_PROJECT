@@ -27,7 +27,7 @@ class DocumentSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def get_file_url(self, obj):
+    def get_file_url(self, obj) -> str:
         request = self.context.get("request")
         url = obj.file.url
         return request.build_absolute_uri(url) if request else url
@@ -64,6 +64,7 @@ class DocumentUploadSerializer(serializers.Serializer):
         title = validated_data.get("title") or os.path.splitext(original_name)[0]
 
         return DocumentModel.objects.create(
+            owner=validated_data["owner"],
             title=title[:255],
             file=file,
             original_filename=original_name[:255],
@@ -75,3 +76,19 @@ class AskQuestionSerializer(serializers.Serializer):
     question = serializers.CharField(
         max_length=2000, allow_blank=False, trim_whitespace=True
     )
+
+
+# --- Response shapes, used only for the API docs (Swagger) ---
+
+class SourceSerializer(serializers.Serializer):
+    source = serializers.CharField(help_text="Label cited in the answer, e.g. S1.")
+    page = serializers.IntegerField()
+    content = serializers.CharField()
+    pdf_url = serializers.URLField(help_text="Link to that page of the PDF.")
+
+
+class AnswerSerializer(serializers.Serializer):
+    document_id = serializers.IntegerField()
+    question = serializers.CharField()
+    answer = serializers.CharField()
+    sources = SourceSerializer(many=True)

@@ -2,13 +2,18 @@ import logging
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import serializers
 from rest_framework import status
 from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.serializers import DetailSerializer
 from agent_app.models import DocumentModel
 from agent_app.serializers import (
+    AnswerSerializer,
     AskQuestionSerializer,
     DocumentSerializer,
     DocumentUploadSerializer,
@@ -19,32 +24,60 @@ from agent_app.services.vector_store import delete_document_chunks
 
 logger = logging.getLogger(__name__)
 
+TAGS = ["documents"]
+
 
 class TestView(APIView):
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        tags=["health"],
+        summary="Check the API is up",
+        responses=inline_serializer("TestResponse", {"message": serializers.CharField()}),
+        auth=[],
+    )
     def get(self, request):
         return Response({"message": "Hello This endpoint is working"})
 
 
 class DocumentListCreateView(APIView):
-    """GET: list uploaded documents. POST: upload a PDF (multipart,
+    """All document endpoints require login, and only show the
+    logged-in user's own documents (others' give 404).
+
+    GET: list your documents. POST: upload a PDF (multipart,
     fields `file` and optional `title`); it is processed in the
     background, so poll the document until `status` is `completed`."""
 
     parser_classes = [MultiPartParser, FormParser]
 
+    @extend_schema(
+        tags=TAGS,
+        summary="List your documents",
+        responses=DocumentSerializer(many=True),
+    )
     def get(self, request):
-        documents = DocumentModel.objects.all()
+        documents = DocumentModel.objects.filter(owner=request.user)
         serializer = DocumentSerializer(
             documents, many=True, context={"request": request}
         )
         return Response(serializer.data)
 
+    @extend_schema(
+        tags=TAGS,
+        summary="Upload a PDF",
+        description=(
+            "Processing runs in the background: poll GET /api/documents/{id}/ "
+            "until `status` is `completed` before asking questions."
+        ),
+        request={"multipart/form-data": DocumentUploadSerializer},
+        responses={202: DocumentSerializer, 400: None},
+    )
     def post(self, request):
         upload = DocumentUploadSerializer(data=request.data)
         upload.is_valid(raise_exception=True)
 
         with transaction.atomic():
-            document = upload.save()
+            document = upload.save(owner=request.user)
             start_processing(document.id)
 
         return Response(
@@ -57,13 +90,23 @@ class DocumentDetailView(APIView):
     """GET: a document and its processing status. DELETE: remove the
     document, its file and its stored chunks."""
 
+    @extend_schema(
+        tags=TAGS,
+        summary="Get a document and its processing status",
+        responses={200: DocumentSerializer, 404: DetailSerializer},
+    )
     def get(self, request, pk):
-        document = get_object_or_404(DocumentModel, pk=pk)
+        document = get_object_or_404(DocumentModel, pk=pk, owner=request.user)
         serializer = DocumentSerializer(document, context={"request": request})
         return Response(serializer.data)
 
+    @extend_schema(
+        tags=TAGS,
+        summary="Delete a document",
+        responses={204: None, 404: DetailSerializer},
+    )
     def delete(self, request, pk):
-        document = get_object_or_404(DocumentModel, pk=pk)
+        document = get_object_or_404(DocumentModel, pk=pk, owner=request.user)
         delete_document_chunks(document.id)
         document.file.delete(save=False)
         document.delete()
@@ -73,8 +116,14 @@ class DocumentDetailView(APIView):
 class DocumentReprocessView(APIView):
     """POST: process a document again, e.g. after a failure."""
 
+    @extend_schema(
+        tags=TAGS,
+        summary="Process a document again",
+        request=None,
+        responses={202: DocumentSerializer, 404: DetailSerializer, 409: DetailSerializer},
+    )
     def post(self, request, pk):
-        document = get_object_or_404(DocumentModel, pk=pk)
+        document = get_object_or_404(DocumentModel, pk=pk, owner=request.user)
 
         if document.status == DocumentModel.STATUS_PROCESSING:
             return Response(
@@ -97,8 +146,19 @@ class DocumentReprocessView(APIView):
 class AskQuestionView(APIView):
     """POST {"question": "..."}: answer a question from one document."""
 
+    @extend_schema(
+        tags=TAGS,
+        summary="Ask a question about a document",
+        request=AskQuestionSerializer,
+        responses={
+            200: AnswerSerializer,
+            404: DetailSerializer,
+            409: DetailSerializer,
+            502: DetailSerializer,
+        },
+    )
     def post(self, request, pk):
-        document = get_object_or_404(DocumentModel, pk=pk)
+        document = get_object_or_404(DocumentModel, pk=pk, owner=request.user)
 
         serializer = AskQuestionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

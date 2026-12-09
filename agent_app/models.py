@@ -1,4 +1,14 @@
+import os
+import uuid
+
+from django.conf import settings
 from django.db import models
+
+
+def document_upload_path(instance, filename):
+    # A random folder per upload, so one user cannot guess the URL of
+    # another user's PDF (media files are served without a login check).
+    return f"documents/{uuid.uuid4().hex}/{os.path.basename(filename)}"
 
 
 class DocumentModel(models.Model):
@@ -16,8 +26,13 @@ class DocumentModel(models.Model):
         (STATUS_FAILED, "Failed"),
     ]
 
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="documents",
+    )
     title = models.CharField(max_length=255)
-    file = models.FileField(upload_to="documents/")
+    file = models.FileField(upload_to=document_upload_path, max_length=255)
     original_filename = models.CharField(max_length=255, blank=True)
     file_size = models.PositiveBigIntegerField(default=0)
     total_pages = models.PositiveIntegerField(default=0)
